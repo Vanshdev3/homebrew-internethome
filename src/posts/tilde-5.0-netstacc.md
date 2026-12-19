@@ -87,19 +87,7 @@ And that's the whole pipeline : a packet comes in, we figure out what it is, pro
 
 ## Getting Packets into Userspace: the TUN Device
 
-Before we even get to parsing anything, we needed a way to actually get packets into our own hands. That's where TUN comes in.
-
-You've probably used a VPN at some point without really thinking about how it works. Well, this is basically it. A VPN app on your laptop doesn't have some special kernel-level access. 
-
-What it actually does is create a TUN interface, grab whatever packets your OS sends to it, and do its own thing with them (encrypt, forward, whatever) before they hit the real network. 
-
-To your OS, a TUN interface just looks like any other network device, like your wifi card or ethernet port. It even shows up when you run `ip a`. On my laptop, `tun0` shows up right alongside the other interfaces with its own IP and UP state, just like wifi. The only difference is that instead of talking to hardware, **it talks straight to whatever program opened it.**
-
-So we did exactly that. 
-
-We created our own `tun0`, gave it an IP (`10.0.0.1`) the same way you'd assign an IP to any interface, and brought it up. From that point, any traffic the OS sends to `10.0.0.1` doesn't go anywhere near the kernel's networking code. 
-
-**It lands directly in our program's buffer through a plain `read()` call.**
+We created our own `tun0` interface, gave it the IP `10.0.0.1/24`, and brought it up. After that, any packet the OS sends to that subnet (for example, pinging `10.0.0.2`) skips the kernel's normal network handling and lands in our program's buffer when we call `read()`.
 
 ```c
 int tun_alloc(char *dev) {
@@ -117,9 +105,7 @@ int tun_alloc(char *dev) {
 
 `IFF_TUN` tells the kernel we want raw IP packets, not full ethernet frames (that would be TAP, which also carries MAC addresses and stuff we don't care about here). `IFF_NO_PI` strips a small extra header the kernel would otherwise prepend to each packet. We don't need it.
 
-Once this is set up, the idea is pretty simple: pinging `10.0.0.2` from another terminal is basically the same as pinging any real IP, except instead of the kernel replying, **our C program is the one deciding what happens next.** 
-
-That one `read()` call is the entire handoff from kernel space to userspace. Everything after it is ours to mess with (or break, which happened a lot in week 1 :D).
+So once `tun0` is up, pinging `10.0.0.2` from another terminal works just like a normal ping, except our C program is the one replying instead of the kernel. That `read()` call is basically the whole handoff from kernel space to userspace.
 
 ![TUN packet flow](https://raw.githubusercontent.com/homebrew-foss/Netstacc/main/blog/images/tun.jpg)
 > *How a ping flows from the host terminal, through tun0, into our C program, and back out.*
@@ -157,7 +143,7 @@ void classify_protocol(struct ipv4_header *ip, uint8_t *buf, int tun_fd) {
 }
 ```
 
-One thing that caught us: the IHL field gives header length in **32-bit words**, not bytes. So you need to multiply by 4. If you miss that, every field after it reads wrong. Not an obvious crash, just subtly garbage numbers that look almost right. That cost us some time.
+We ran into a small bug with the IHL field at first. It stores the header length in **32-bit words**, not bytes, so you have to multiply it by 4. Without that, the program didn't crash, it just read the wrong offsets and gave us weird values for the rest of the header.
 
 Once we've read what we need, we pass the same pointer forward, first to verify the header checksum, and then to the protocol classifier which sends it to the right handler. 
 
@@ -397,38 +383,7 @@ At this point, a TCP packet entering NetStacc goes through an entire gauntlet:
 
 To keep track of packet counts and drops without staring at terminal logs, we added a live dashboard with two views: terminal and browser.
 
-**The terminal side** is simple. It just uses ANSI escape codes (`\033[2J\033[H`) to clear the screen and reset the cursor to the top left, then reprints `live_stats` in place on every refresh. No ncurses, no extra libraries, just a struct and `printf` calls.
-
-```c
-void render_dashboard() {
-    printf("\033[H"); // Move cursor to top left
-
-    time_t now = time(NULL);
-    long uptime = (long)difftime(now, live_stats.start_time);
-    int hrs = uptime / 3600;
-    int mins = (uptime % 3600) / 60;
-    int secs = uptime % 60;
-    long rate = (uptime > 0) ? (live_stats.total_rx_packets / uptime) : live_stats.total_rx_packets;
-
-    printf("  Target Device: %stun0%s | Uptime: %02d:%02d:%02d | Rate: %ld pkts/s\n",
-           C_WHITE, C_RESET, hrs, mins, secs, rate);
-
-    printf("  PROTOCOL         RX PACKETS   RX BYTES    TX PACKETS   TX BYTES\n");
-    printf("  ICMP (Ping)      %-13lu %-11lu %-13lu %-10lu\n",
-           live_stats.icmp.rx_packets, live_stats.icmp.rx_bytes,
-           live_stats.icmp.tx_packets, live_stats.icmp.tx_bytes);
-    printf("  UDP (App)        %-13lu %-11lu %-13lu %-10lu\n",
-           live_stats.udp.rx_packets, live_stats.udp.rx_bytes,
-           live_stats.udp.tx_packets, live_stats.udp.tx_bytes);
-    printf("  TCP (Stack)      %-13lu %-11lu %-13lu %-10lu\n",
-           live_stats.tcp.rx_packets, live_stats.tcp.rx_bytes,
-           live_stats.tcp.tx_packets, live_stats.tcp.tx_bytes);
-
-    printf("  Non-IPv4 Traffic : %s%lu%s\n", C_RED, live_stats.drops.non_ipv4, C_RESET);
-    printf("  Bad Checksums    : %s%lu%s\n", C_RED, live_stats.drops.bad_checksum, C_RESET);
-    printf("  Unknown Protocols: %s%lu%s\n", C_RED, live_stats.drops.unknown_proto, C_RESET);
-}
-```
+**The terminal side** is simple. It uses ANSI escape codes (`\033[2J\033[H`) to clear the screen and move the cursor back to the top left, then prints the updated packet counts, drop stats, and TCP state in place. No ncurses or extra libraries, just `printf`.
 
 **The browser view** is built straight into `classifier.c` using `snprintf` calls that stitch the HTML together with the live numbers plugged in. Not the prettiest way to do it (editing the page layout means scrolling through escaped HTML inside C code), but it works and gets the job done.
 
