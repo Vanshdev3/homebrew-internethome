@@ -222,13 +222,15 @@ This is where transport layer protocols like UDP and TCP come in.
 
 UDP stands for **User Datagram Protocol**. The "user" here refers to the application using it, a datagram is basically a self-contained piece of data, and a protocol is just a set of rules both ends follow while communicating.
 
+UDP is intentionally minimal - unlike TCP, it doesn't keep track of connections, guarantee delivery, or care whether packets arrive in order.
+
 So how does UDP actually solve this problem? **Port numbers!!**
 
 Think of a port number as something layered on top of an IP address. The IP address gets the packet to the right machine, and the port number gets it to the right application on that machine.
 
 ### The UDP Header
 
-One interesting thing about UDP is that it's intentionally minimal - unlike TCP, it doesn't keep track of connections, guarantee delivery, or care whether packets arrive in order. Its header is correspondingly simple. It consists of just four 16-bit fields, making the entire header a fixed 8 bytes long:
+Its header is correspondingly simple. It consists of just four 16-bit fields, making the entire header a fixed 8 bytes long:
 
 - **Source Port:** where the packet came from
 - **Destination Port:** where it's supposed to go
